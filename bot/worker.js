@@ -120,8 +120,9 @@ async function userFrom(env, initData) {
   try { return JSON.parse(p.get('user')).id || null; } catch (e) { return null; }
 }
 
-// Продажи включаются, только когда есть куда обратиться за помощью
-const packs = (env) => env.SUPPORT_URL ? PACKS : [];
+// Продажи включаются, только когда есть кому ответить на вопрос об оплате
+const salesOn = (env) => !!(env.SUPPORT_URL && env.ADMIN_ID);
+const packs = (env) => salesOn(env) ? PACKS : [];
 async function hints(env, req) {
   let q; try { q = await req.json(); } catch (e) { return [{ error: 'bad' }, 400]; }
   const id = q && await userFrom(env, q.initData);
@@ -155,12 +156,43 @@ async function paid(env, m) {
   if (r.repeat) return;
   await sendText(env, m.chat.id, `Спасибо! Начислено: ${p.n} ${word(p.n)}. Всего купленных: ${r.paid}.`, false).catch(() => {});
 }
+const buyLines = (buys) => buys.slice(-5).reverse().map(b => `${b.n} ${word(b.n)}, ${b.stars}⭐${b.back ? ' (возвращено)' : ''}: ${b.id}`);
 async function paySupport(env, m) {
   const { buys } = await player(env, m.from.id, { do: 'buys' });
-  const list = buys.slice(-5).reverse().map(b => `• ${b.n} ${word(b.n)}, ${b.stars}⭐${b.back ? ' (возвращено)' : ''}\n<code>${b.id}</code>`);
-  return sendText(env, m.chat.id, '<b>Помощь с оплатой</b>\n\n' +
-    (env.SUPPORT_URL ? 'Нажми «Поддержка», опиши, что случилось, и пришли эти данные.' : 'Покупки пока не включены.') +
-    `\n\nТвой номер: <code>${m.from.id}</code>\n` + (list.length ? 'Последние покупки:\n' + list.join('\n') : 'Покупок пока нет.'), false);
+  const list = buyLines(buys);
+  const text = 'Помощь с оплатой\n\n' +
+    (salesOn(env) ? 'Нажми кнопку ниже и опиши, что случилось. Сообщение увидит только поддержка.' : 'Покупки пока не включены.') +
+    `\n\nТвой номер: ${m.from.id}\n` + (list.length ? 'Последние покупки:\n' + list.join('\n') : 'Покупок пока нет.');
+  return api(env, 'sendMessage', { chat_id: m.chat.id, text,
+    ...(salesOn(env) ? { reply_markup: { inline_keyboard: [[{ text: 'Написать в поддержку', callback_data: 'pay' }]] } } : {}) });
+}
+// ---------- Личная переписка об оплате ----------
+// Игрок отвечает на вопрос бота — владелец получает карточку; отвечает на карточку — ответ уходит игроку.
+// Игрок не видит, кто ему пишет. Историю не храним: всё нужное есть в самих сообщениях.
+const ASK = 'Опиши проблему с оплатой в ответ на это сообщение.';
+const ANSWER = 'Ответ поддержки:';
+const CARD = /^Вопрос об оплате\nИгрок: (\d+)/;
+const isAdmin = (env, m) => !!env.ADMIN_ID && String(m.from.id) === env.ADMIN_ID.trim();
+async function support(env, m) {   // true — сообщение относилось к переписке
+  const r = m.reply_to_message;
+  if (!r || !r.from || String(r.from.id) !== env.BOT_TOKEN.split(':')[0]) return false;
+  const quoted = r.text || '', say = (t) => api(env, 'sendMessage', { chat_id: m.chat.id, text: t });
+  const card = isAdmin(env, m) && CARD.exec(quoted);
+  if (card) {
+    if (!m.text) { await say('Игроку можно отправить только текст.'); return true; }
+    const s = await api(env, 'sendMessage', { chat_id: +card[1], text: `${ANSWER}\n\n${m.text.slice(0, 3500)}\n\nЧтобы написать ещё, ответь на это сообщение.` });
+    await say(s.ok ? 'Отправлено игроку.' : 'Не доставлено: ' + s.description);
+    return true;
+  }
+  if (!env.ADMIN_ID || !(quoted.startsWith(ASK) || quoted.startsWith(ANSWER))) return false;
+  const { buys, paid } = await player(env, m.from.id, { do: 'buys' });
+  const admin = +env.ADMIN_ID, name = [m.from.first_name, m.from.last_name].filter(Boolean).join(' ');
+  const s = await api(env, 'sendMessage', { chat_id: admin, text: `Вопрос об оплате\nИгрок: ${m.from.id}\nИмя: ${name}${m.from.username ? ' @' + m.from.username : ''}\n` +
+    `Купленных подсказок: ${paid}\n${buyLines(buys).join('\n') || 'Покупок нет'}\n\n${(m.text || m.caption || '(вложение ниже)').slice(0, 2500)}\n\nЧтобы ответить игроку, ответь на это сообщение.` });
+  if (s.ok && !m.text) await api(env, 'copyMessage', { chat_id: admin, from_chat_id: m.chat.id, message_id: m.message_id });
+  if (!s.ok) console.error('support:', s.description);
+  await say(s.ok ? 'Передал в поддержку. Ответ придёт сюда же.' : 'Не получилось передать, попробуй чуть позже.');
+  return true;
 }
 // Возврат, только для владельца: /refund <номер игрока> <код платежа>
 async function refund(env, m) {
@@ -180,6 +212,7 @@ async function handle(env, u) {
   if (u.callback_query) {
     const q = u.callback_query;
     await api(env, 'answerCallbackQuery', { callback_query_id: q.id });   // убирает «часики» на кнопке
+    if (q.data === 'pay' && q.message) await api(env, 'sendMessage', { chat_id: q.message.chat.id, text: ASK, reply_markup: { force_reply: true } });
     if (q.data === 'help' && q.message) await sendText(env, q.message.chat.id, HELP, false);
     return;
   }
@@ -190,12 +223,13 @@ async function handle(env, u) {
     return;
   }
   if (!m || !m.chat || m.chat.type !== 'private') return;   // в группах молчим
+  if (await support(env, m)) return;
   const cmd = (m.text || '').split(/[\s@]/)[0];
   if (cmd === '/start') return welcome(env, m.chat.id);
   if (cmd === '/help') return sendText(env, m.chat.id, HELP, false);
   if (cmd === '/terms') return sendText(env, m.chat.id, TERMS, false);
   if (cmd === '/paysupport') return paySupport(env, m);
-  if (cmd === '/refund' && env.ADMIN_ID && String(m.from.id) === env.ADMIN_ID.trim()) return refund(env, m);
+  if (cmd === '/refund' && isAdmin(env, m)) return refund(env, m);
   if (m.text) return sendText(env, m.chat.id, UNKNOWN, true);
 }
 

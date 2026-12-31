@@ -72,6 +72,7 @@ assert.equal((await hints(5, {}, shop, sign(5, 0, '2:OTHER'))).status, 401);
 assert.equal((await hints(5, {}, shop, sign(5, 25 * 3600))).status, 401);
 assert.equal((await hints(5, {}, shop, sign(5).replace('%22id%22%3A5', '%22id%22%3A6'))).status, 401);
 let h = await hints(5, { do: 'get' }); assert.deepEqual([h.free, h.wait, h.paid, h.packs.length], [5, 0, 0, 3]);
+assert.equal((await hints(5, { do: 'get' }, { ...shop, ADMIN_ID: undefined })).packs.length, 0);
 assert.equal((await hints(5, { do: 'get' }, env)).packs.length, 0);                    // без поддержки не продаём
 assert.equal((await hints(5, { do: 'buy', n: 10 }, env)).status, 400);
 h = await hints(5, { do: 'use', kind: 'free', rid: 'a' }); assert.equal(h.free, 4);
@@ -105,4 +106,19 @@ await run('/webhook', { body: from(99, '/refund 5 ch1'), secret, e: shop }); ass
 assert.equal((await hints(5, { do: 'get' })).paid, 0);
 await run('/webhook', { body: { message: { chat: { id: 5, type: 'private' }, refunded_payment: { invoice_payload: 'h:10:15:5', telegram_payment_charge_id: 'ch1' } } }, secret, e: shop });
 assert.equal((await hints(5, { do: 'get' })).paid, 0);
+
+// ---------- переписка об оплате ----------
+const bot = { id: 1, is_bot: true };
+const reply = (id, quoted, m = { text: 'Не пришли <подсказки>' }, who = bot) => ({ message: { ...m, message_id: 3, from: { id, first_name: 'Аня' }, chat: { id, type: 'private' }, reply_to_message: { from: who, text: quoted } } });
+const send = (body, e = shop) => run('/webhook', { body, secret, e });
+await send({ callback_query: { id: 'q', data: 'pay', message: { chat: { id: 5 } } } }); const ask = calls[1][1];
+assert.equal(ask.reply_markup.force_reply, true);
+await send(reply(5, ask.text)); const card = calls[0][1];
+assert.equal(card.chat_id, 99); assert.match(card.text, /Игрок: 5\n[^]*ch1[^]*Не пришли <подсказки>/); assert.equal(card.parse_mode, undefined); assert.equal(calls[1][1].chat_id, 5);
+await send(reply(5, ask.text, { photo: [], caption: 'вот' })); assert.equal(methods(), 'sendMessage,copyMessage,sendMessage');
+await send(reply(99, card.text, { text: 'Сейчас верну' })); const ans = calls[0][1];
+assert.equal(ans.chat_id, 5); assert.match(ans.text, /Сейчас верну/); assert.ok(!ans.text.includes('99'));
+await send(reply(5, ans.text)); assert.equal(calls[0][1].chat_id, 99);
+await send(reply(6, card.text)); assert.ok(calls.every(c => c[1].chat_id === 6));          // чужой не может писать от имени поддержки
+await send(reply(5, ask.text, undefined, { id: 5 })); assert.ok(calls.every(c => c[1].chat_id === 5));
 console.log('OK');
