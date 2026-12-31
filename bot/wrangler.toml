@@ -21,5 +21,5 @@ enabled = true
 GAME_URL = "https://sveth364.github.io/alchemy-universe/"
 # Пустая ссылка — кнопки нет. Подсказки продаются, только если заданы
 # SUPPORT_URL и секрет ADMIN_ID (номер владельца, в Cloudflare). Пример: "https://t.me/имя"
-SUPPORT_URL = "https://t.me/alchemia_universum_chat"
-CHAT_URL = "https://t.me/alchemia_universum_chat"
+SUPPORT_URL = "https://t.me/alchemia_universum_chat/3"
+CHAT_URL = "https://t.me/alchemia_universum_chat/1"
