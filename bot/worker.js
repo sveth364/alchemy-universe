@@ -28,7 +28,7 @@ const TERMS =
   'За Telegram Stars продаются подсказки для игры «Алхимия Вселенной». Они начисляются сразу после оплаты, ' +
   'привязаны к твоему аккаунту Telegram, не сгорают и действуют в обоих режимах.\n\n' +
   'Покупать не обязательно: игру можно пройти целиком бесплатно.\n\n' +
-  'Если оплата прошла, а подсказки не появились, отправь /paysupport.';
+  'Если подсказки не появились или нужен возврат звёзд, отправь /paysupport.';
 const UNKNOWN = 'Я отвечаю только на кнопки. Чтобы начать игру, нажми «Играть».';
 
 const api = async (env, method, body) => {
@@ -161,7 +161,7 @@ async function paySupport(env, m) {
   const { buys } = await player(env, m.from.id, { do: 'buys' });
   const list = buyLines(buys);
   const text = 'Помощь с оплатой\n\n' +
-    (salesOn(env) ? 'Нажми кнопку ниже и опиши, что случилось. Сообщение увидит только поддержка.' : 'Покупки пока не включены.') +
+    (salesOn(env) ? 'Подсказки не пришли или нужен возврат звёзд? Нажми кнопку ниже и опиши, что случилось. Сообщение увидит только поддержка.' : 'Покупки пока не включены.') +
     `\n\nТвой номер: ${m.from.id}\n` + (list.length ? 'Последние покупки:\n' + list.join('\n') : 'Покупок пока нет.');
   return api(env, 'sendMessage', { chat_id: m.chat.id, text,
     ...(salesOn(env) ? { reply_markup: { inline_keyboard: [[{ text: 'Написать в поддержку', callback_data: 'pay' }]] } } : {}) });
@@ -188,23 +188,42 @@ async function support(env, m) {   // true — сообщение относил
   const { buys, paid } = await player(env, m.from.id, { do: 'buys' });
   const admin = +env.ADMIN_ID, name = [m.from.first_name, m.from.last_name].filter(Boolean).join(' ');
   const s = await api(env, 'sendMessage', { chat_id: admin, text: `Вопрос об оплате\nИгрок: ${m.from.id}\nИмя: ${name}${m.from.username ? ' @' + m.from.username : ''}\n` +
-    `Купленных подсказок: ${paid}\n${buyLines(buys).join('\n') || 'Покупок нет'}\n\n${(m.text || m.caption || '(вложение ниже)').slice(0, 2500)}\n\nЧтобы ответить игроку, ответь на это сообщение.` });
+    `Купленных подсказок: ${paid}\n${buyLines(buys).join('\n') || 'Покупок нет'}\n\n${(m.text || m.caption || '(вложение ниже)').slice(0, 2500)}\n\nЧтобы ответить игроку, ответь на это сообщение.`,
+    reply_markup: { inline_keyboard: refundButtons(m.from.id, buys) } });
   if (s.ok && !m.text) await api(env, 'copyMessage', { chat_id: admin, from_chat_id: m.chat.id, message_id: m.message_id });
   if (!s.ok) console.error('support:', s.description);
   await say(s.ok ? 'Передал в поддержку. Ответ придёт сюда же.' : 'Не получилось передать, попробуй чуть позже.');
   return true;
 }
-// Возврат, только для владельца: /refund <номер игрока> <код платежа>
+// ---------- Возврат, только для владельца ----------
+// Кнопками под карточкой вопроса (с подтверждением) или командой /refund <номер игрока> <код платежа>.
+// Покупку в кнопке обозначаем временем: код платежа не влезает в 64 байта callback_data.
+const refundButtons = (user, buys) => buys.filter(b => !b.back).slice(-5).reverse()
+  .map(b => [{ text: `Вернуть ${b.stars}⭐ (${b.n} ${word(b.n)})`, callback_data: `rf:${user}:${b.t}` }]);
+async function doRefund(env, user, b) {
+  if (b.back) return 'Этот платёж уже возвращён.';
+  const r = await api(env, 'refundStarPayment', { user_id: +user, telegram_payment_charge_id: b.id });
+  if (!r.ok) return 'Telegram не вернул звёзды: ' + r.description;
+  await player(env, user, { do: 'refund', id: b.id });
+  await api(env, 'sendMessage', { chat_id: +user, text: `Возврат: ${b.stars}⭐ вернулись на твой счёт, купленные за них подсказки списаны.` }).catch(() => {});
+  return `Игроку ${user} возвращено ${b.stars}⭐, подсказки списаны.`;
+}
 async function refund(env, m) {
   const [, user, id] = m.text.trim().split(/\s+/);
   const say = (t) => api(env, 'sendMessage', { chat_id: m.chat.id, text: t });
-  if (!/^\d+$/.test(user || '') || !id) return say('Формат: /refund номер_игрока код_платежа');
-  const { buys } = await player(env, user, { do: 'buys' });
-  if (!buys.some(b => b.id === id)) return say('У этого игрока нет такого платежа.');
-  const r = await api(env, 'refundStarPayment', { user_id: +user, telegram_payment_charge_id: id });
-  if (!r.ok) return say('Telegram не вернул звёзды: ' + r.description);
-  await player(env, user, { do: 'refund', id });
-  return say('Звёзды возвращены, подсказки списаны.');
+  if (!/^\d+$/.test(user || '') || !id) return say('Проще всего нажать «Вернуть» под карточкой вопроса от игрока.\n\nВручную: /refund номер_игрока код_платежа');
+  const { buys } = await player(env, user, { do: 'buys' }), b = buys.find(b => b.id === id);
+  return say(b ? await doRefund(env, user, b) : 'У этого игрока нет такого платежа.');
+}
+async function refundButton(env, q) {
+  const [, step, user, t] = /^(rf|rfy):(\d+):(\d+)$/.exec(q.data);
+  const { buys, paid } = await player(env, user, { do: 'buys' }), b = buys.find(b => b.t === +t);
+  const chat_id = q.message.chat.id;
+  if (!b) return api(env, 'sendMessage', { chat_id, text: 'Платёж не найден.' });
+  if (step === 'rf' && !b.back) return api(env, 'sendMessage', { chat_id,
+    text: `Вернуть ${b.stars}⭐ игроку ${user}?\nКуплено за них: ${b.n} ${word(b.n)}. Сейчас у игрока осталось купленных: ${paid}.`,
+    reply_markup: { inline_keyboard: [[{ text: `Да, вернуть ${b.stars}⭐`, callback_data: `rfy:${user}:${t}` }]] } });
+  return api(env, 'sendMessage', { chat_id, text: await doRefund(env, user, b) });
 }
 
 async function handle(env, u) {
@@ -212,6 +231,7 @@ async function handle(env, u) {
   if (u.callback_query) {
     const q = u.callback_query;
     await api(env, 'answerCallbackQuery', { callback_query_id: q.id });   // убирает «часики» на кнопке
+    if (/^rfy?:\d+:\d+$/.test(q.data) && q.message && isAdmin(env, q)) return refundButton(env, q);
     if (q.data === 'pay' && q.message) await api(env, 'sendMessage', { chat_id: q.message.chat.id, text: ASK, reply_markup: { force_reply: true } });
     if (q.data === 'help' && q.message) await sendText(env, q.message.chat.id, HELP, false);
     return;
@@ -228,7 +248,7 @@ async function handle(env, u) {
   if (cmd === '/start') return welcome(env, m.chat.id);
   if (cmd === '/help') return sendText(env, m.chat.id, HELP, false);
   if (cmd === '/terms') return sendText(env, m.chat.id, TERMS, false);
-  if (cmd === '/paysupport') return paySupport(env, m);
+  if (cmd === '/paysupport' || (cmd === '/refund' && !isAdmin(env, m))) return paySupport(env, m);
   if (cmd === '/refund' && isAdmin(env, m)) return refund(env, m);
   if (m.text) return sendText(env, m.chat.id, UNKNOWN, true);
 }
@@ -242,7 +262,7 @@ async function setup(env, origin) {
     })],
     ['команды', await api(env, 'setMyCommands', {
       commands: [{ command: 'start', description: 'Начать' }, { command: 'help', description: 'Как играть' },
-        { command: 'paysupport', description: 'Помощь с оплатой' }, { command: 'terms', description: 'Условия покупки' }],
+        { command: 'paysupport', description: 'Помощь с оплатой и возврат' }, { command: 'terms', description: 'Условия покупки' }],
     })],
   ];
   const bad = steps.filter(([, r]) => !r.ok);

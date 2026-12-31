@@ -102,7 +102,7 @@ await run('/webhook', { body: from(5, '/paysupport'), secret, e: shop }); assert
 await run('/webhook', { body: from(5, '/terms'), secret, e: shop }); assert.match(calls[0][1].text, /Условия/);
 await run('/webhook', { body: from(5, '/refund 5 ch1'), secret, e: shop }); assert.ok(!methods().includes('refund'));
 await run('/webhook', { body: from(99, '/refund 5 нет'), secret, e: shop }); assert.ok(!methods().includes('refund'));
-await run('/webhook', { body: from(99, '/refund 5 ch1'), secret, e: shop }); assert.equal(methods(), 'refundStarPayment,sendMessage');
+await run('/webhook', { body: from(99, '/refund 5 ch1'), secret, e: shop }); assert.equal(methods(), 'refundStarPayment,sendMessage,sendMessage');
 assert.equal((await hints(5, { do: 'get' })).paid, 0);
 await run('/webhook', { body: { message: { chat: { id: 5, type: 'private' }, refunded_payment: { invoice_payload: 'h:10:15:5', telegram_payment_charge_id: 'ch1' } } }, secret, e: shop });
 assert.equal((await hints(5, { do: 'get' })).paid, 0);
@@ -121,4 +121,19 @@ assert.equal(ans.chat_id, 5); assert.match(ans.text, /Сейчас верну/);
 await send(reply(5, ans.text)); assert.equal(calls[0][1].chat_id, 99);
 await send(reply(6, card.text)); assert.ok(calls.every(c => c[1].chat_id === 6));          // чужой не может писать от имени поддержки
 await send(reply(5, ask.text, undefined, { id: 5 })); assert.ok(calls.every(c => c[1].chat_id === 5));
+
+// ---------- возврат кнопкой ----------
+const press = (id, data) => send({ callback_query: { id: 'q', data, from: { id }, message: { chat: { id } } } });
+await send({ message: { ...pay.message, successful_payment: { ...pay.message.successful_payment, telegram_payment_charge_id: 'ch2' } } });
+await send(reply(5, ask.text)); const rows = calls[0][1].reply_markup.inline_keyboard;
+assert.equal(rows.length, 1); assert.equal(rows[0][0].text, 'Вернуть 15⭐ (10 подсказок)');       // возвращённый ch1 не предлагаем
+const rf = rows[0][0].callback_data; assert.ok(rf.length <= 64);
+await press(5, rf); assert.equal(methods(), 'answerCallbackQuery');                              // игрок себе вернуть не может
+await press(5, rf.replace('rf', 'rfy')); assert.equal(methods(), 'answerCallbackQuery');
+await press(99, rf); assert.ok(!methods().includes('refund')); const yes = calls[1][1].reply_markup.inline_keyboard[0][0].callback_data;
+fail = { refundStarPayment: 1 }; await press(99, yes); assert.equal((await hints(5, { do: 'get' })).paid, 10); fail = {};
+await press(99, yes); assert.equal(methods(), 'answerCallbackQuery,refundStarPayment,sendMessage,sendMessage'); assert.equal(calls[1][1].telegram_payment_charge_id, 'ch2');
+assert.equal((await hints(5, { do: 'get' })).paid, 0);
+await press(99, yes); assert.ok(!methods().includes('refund'));                                  // второй раз не возвращаем
+await send(from(5, '/refund')); assert.match(calls[0][1].text, /Помощь с оплатой/);
 console.log('OK');
