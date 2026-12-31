@@ -18,6 +18,8 @@
 - `icons.js` + `icons-<эпоха>.js` — SVG-иконки элементов; `icons-ui.js` — иконки интерфейса,
   `ERA_ICON`, иконка эпохи «Человек» (`era_human`). `icons.html` — витрина всех иконок.
 - `sound.js` — звуки, синтез через Web Audio (без файлов), объект `Sound`.
+- `bot/` — бот-сервер на Cloudflare Workers (`worker.js`, `wrangler.toml`, инструкция в `README.md`);
+  после правок запускай `node bot/test.mjs`. Токен — только в секрете `BOT_TOKEN` в Cloudflare.
 - `validate.js` — проверка данных: `node validate.js` (должно закончиться `OK`).
 
 ## Обязательные правила

@@ -1,0 +1,15 @@
+# Настройки бота для Cloudflare Workers. Токена здесь быть не должно: он в секрете BOT_TOKEN.
+name = "alchemy-bot"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = true
+
+[vars]
+GAME_URL = "https://sveth364.github.io/alchemy-universe/"
+# Пустая ссылка — кнопки нет. Пример: "https://t.me/имя"
+SUPPORT_URL = ""
+CHAT_URL = ""
