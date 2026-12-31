@@ -389,22 +389,23 @@
   </div>
 </div>
 
-<script src="elements.js?v=45"></script>
-<script src="icons.js?v=45"></script>
-<script src="icons-micro.js?v=45"></script>
-<script src="icons-stars.js?v=45"></script>
-<script src="icons-planet.js?v=45"></script>
-<script src="icons-weather.js?v=45"></script>
-<script src="icons-life.js?v=45"></script>
-<script src="icons-animals.js?v=45"></script>
-<script src="icons-human.js?v=45"></script>
-<script src="icons-civ.js?v=45"></script>
-<script src="icons-tech.js?v=45"></script>
-<script src="icons-cosmos.js?v=45"></script>
-<script src="icons-ui.js?v=45"></script>
-<script src="info.js?v=45"></script>
-<script src="modes.js?v=45"></script>
-<script src="sound.js?v=45"></script>
+<script src="elements.js?v=46"></script>
+<script src="icons.js?v=46"></script>
+<script src="icons-micro.js?v=46"></script>
+<script src="icons-stars.js?v=46"></script>
+<script src="icons-planet.js?v=46"></script>
+<script src="icons-weather.js?v=46"></script>
+<script src="icons-life.js?v=46"></script>
+<script src="icons-animals.js?v=46"></script>
+<script src="icons-human.js?v=46"></script>
+<script src="icons-civ.js?v=46"></script>
+<script src="icons-tech.js?v=46"></script>
+<script src="icons-cosmos.js?v=46"></script>
+<script src="icons-ui.js?v=46"></script>
+<script src="info.js?v=46"></script>
+<script src="modes.js?v=46"></script>
+<script src="save.js?v=46"></script>
+<script src="sound.js?v=46"></script>
 <script>
 /* ============ ДАННЫЕ ============ */
 const HINT_COOLDOWN = 5 * 60 * 1000;   // подсказка раз в 5 минут
@@ -437,9 +438,12 @@ const haptic = (type) => { try { tg && tg.HapticFeedback && (type === 'error' ||
   ? tg.HapticFeedback.notificationOccurred(type) : tg.HapticFeedback.impactOccurred(type)); } catch (e) {} };
 
 /* ============ СОХРАНЕНИЕ ============ */
-// v3: прогресс отдельно по режимам. Облако Telegram хранит до 4 КБ на ключ — поэтому по ключу на режим.
+// v3: прогресс отдельно по режимам. Облако Telegram хранит до 4 КБ на ключ — поэтому по ключу на режим,
+// и там прогресс лежит в сжатом виде (save.js). Ключи au3_<режим> — прежний формат, только читаем.
 const SAVE_KEY = 'alchemy_universe_v3', V2 = 'alchemy_universe_v2', V1 = 'alchemy_universe_v1';
 const CLOUD = { meta: 'au3_meta', classic: 'au3_classic', cosmos: 'au3_cosmos' };
+const CLOUD4 = { classic: 'au4_classic', cosmos: 'au4_cosmos' };
+let cloudReady = false;   // пока облако не прочитано, не пишем в него — иначе новое устройство затрёт прогресс
 const progress = Object.fromEntries(Object.keys(MODES).map(id => [id, new Set(MODES[id].starters)]));
 let discovered = progress[MODE];
 let lastHint = 0, tutDone = false, savedMode = null;
@@ -496,18 +500,39 @@ function applySave(raw) {
 }
 function load() {
   for (const k of [V1, V2, SAVE_KEY]) try { applySave(localStorage.getItem(k)); } catch (e) {}
+  loadCloud(0);
+}
+function loadCloud(attempt) {
+  if (!cloudOk) return;
+  const retry = () => { if (attempt < 5) setTimeout(() => loadCloud(attempt + 1), 3000 * (attempt + 1)); };
+  const modes = Object.keys(CLOUD4);
   try {
-    if (!cloudOk) return;
-    tg.CloudStorage.getItems([V2, CLOUD.meta, CLOUD.classic, CLOUD.cosmos, CLOUD.classic + '_r', CLOUD.cosmos + '_r'], (err, v) => {
-      if (err || !v) return;
+    tg.CloudStorage.getItems([V2, CLOUD.meta, ...modes.flatMap(m => [CLOUD[m], CLOUD[m] + '_r', CLOUD4[m]])], (err, v) => {
+      if (err || !v) return retry();
       try { applySave(v[V2]); } catch (e) {}
       try { if (v[CLOUD.meta]) applySave(JSON.stringify({ v: 3, ...JSON.parse(v[CLOUD.meta]) })); } catch (e) {}
-      for (const m of ['classic', 'cosmos']) try { if (v[CLOUD[m]]) addIds(m, JSON.parse(v[CLOUD[m]])); } catch (e) {}
-      for (const m of ['classic', 'cosmos']) addPairs(m, v[CLOUD[m] + '_r']);
-      fillMissingPairs();
+      for (const m of modes) {
+        try { if (v[CLOUD[m]]) addIds(m, JSON.parse(v[CLOUD[m]])); } catch (e) {}
+        addPairs(m, v[CLOUD[m] + '_r']);
+        const d = SaveCodec.decode(v[CLOUD4[m]], ELEMENTS);
+        if (d) { addIds(m, d.ids); d.pairs.forEach(([a, b]) => found[m].add(pairKey(a, b))); }
+      }
+      cloudReady = true;
+      fillMissingPairs(); save();
+      for (const m of modes) if (m !== MODE) saveCloud(m);
       updateCounter(); updateHintBtn(); refreshDone();
     });
-  } catch (e) {}
+  } catch (e) { retry(); }
+}
+function saveCloud(mode) {
+  if (!cloudOk || !cloudReady) return;
+  try { tg.CloudStorage.setItem(CLOUD4[mode], SaveCodec.encode(progress[mode], found[mode], ELEMENTS)); } catch (e) {}
+}
+/* Сброс: прежние форматы тоже стираем, иначе при следующем запуске прогресс вернётся из них */
+function dropOldSaves(mode) {
+  const keys = [CLOUD[mode], CLOUD[mode] + '_r'];
+  if (mode === 'cosmos') { keys.push(V2); for (const k of [V1, V2]) try { localStorage.removeItem(k); } catch (e) {} }
+  try { if (cloudOk) tg.CloudStorage.removeItems(keys); } catch (e) {}
 }
 function save() {
   const p = Object.fromEntries(Object.keys(progress).map(m => [m, [...progress[m]]]));
@@ -515,11 +540,10 @@ function save() {
   statsDirty = false;
   try { localStorage.setItem(SAVE_KEY, JSON.stringify({ v: 3, m: MODE, t: tutDone, h: lastHint, p, r, st: stats, th: theme })); } catch (e) {}
   try {
-    if (!cloudOk) return;
+    if (!cloudOk || !cloudReady) return;
     tg.CloudStorage.setItem(CLOUD.meta, JSON.stringify({ m: MODE, t: tutDone, h: lastHint, st: stats, th: theme }));
-    tg.CloudStorage.setItem(CLOUD[MODE], JSON.stringify(p[MODE]));
-    tg.CloudStorage.setItem(CLOUD[MODE] + '_r', r[MODE]);
   } catch (e) {}
+  saveCloud(MODE);
 }
 
 /* ============ ОБЩЕЕ UI ============ */
@@ -886,7 +910,7 @@ document.getElementById('btnReset').onclick = () => modal({
   buttons: [
     { text: 'Отмена' },
     { text: 'Сбросить', primary: true, onClick: () => {
-      progress[MODE] = discovered = new Set(STARTERS); found[MODE].clear(); stats[MODE] = blankStats(); save(); updateCounter(); updateHintBtn();
+      progress[MODE] = discovered = new Set(STARTERS); found[MODE].clear(); stats[MODE] = blankStats(); dropOldSaves(MODE); save(); updateCounter(); updateHintBtn();
       board.querySelectorAll('.el').forEach(e => e.remove()); placeStarters(); closeList();
     } },
   ],

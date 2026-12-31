@@ -2,6 +2,7 @@
 const { ERAS, ELEMENTS, RECIPES } = require('./elements.js');
 global.RECIPES = RECIPES;
 const { MODES, buildMode, parseRecipe, pairKey } = require('./modes.js');
+const SaveCodec = require('./save.js');
 
 const errors = [];
 const ids = new Set(), eraIds = new Set(ERAS.map(e => e[0]));
@@ -10,6 +11,7 @@ for (const [id, , , era] of ELEMENTS) {
   ids.add(id);
   if (!eraIds.has(era)) errors.push(`Неизвестная эпоха у ${id}: ${era}`);
 }
+if (ELEMENTS.length > SaveCodec.MAX_ELEMENTS) errors.push(`Элементов ${ELEMENTS.length}: формат сохранения рассчитан на ${SaveCodec.MAX_ELEMENTS}`);
 // общие рецепты: формат, существование элементов, одна пара — один результат
 const pairs = {};
 for (const r of RECIPES) {
@@ -53,6 +55,12 @@ for (const modeId of Object.keys(MODES)) {
   console.log('  Стартовые:', m.starters.map(s => `${s} (в ${usage[s] || 0})`).join(', '));
   console.log(`  Глубина цели «${m.goal}»: ${depth[m.goal]} шагов`);
   console.log('  По эпохам:', ERAS.map(([e, n]) => `${n} ${ELEMENTS.filter(x => x[3] === e && M.set.has(x[0])).length}`).join(', '));
+  // полностью открытый режим должен влезать в один ключ облака и читаться обратно без потерь
+  const keys = Object.keys(M.recipes), packed = SaveCodec.encode(M.set, keys, ELEMENTS), back = SaveCodec.decode(packed, ELEMENTS);
+  console.log(`  Полное сохранение: ${packed.length} из ${SaveCodec.LIMIT} символов`);
+  if (packed.length > SaveCodec.LIMIT) errors.push(`[${m.name}] сохранение не влезает в облако: ${packed.length}`);
+  if ([...M.set].sort().join() !== back.ids.sort().join() || keys.sort().join() !== back.pairs.map(p => pairKey(...p)).sort().join())
+    errors.push(`[${m.name}] сохранение читается с потерями`);
   const missing = ELEMENTS.map(e => e[0]).filter(id => !M.set.has(id));
   console.log(`  Нет в режиме (${missing.length}): ${missing.join(', ')}`);
 }
