@@ -1,6 +1,6 @@
 // Счёт подсказок на сервере бота (папка bot). Пока HINT_API пустой или сервер не отвечает,
 // игра работает по-старому: одна бесплатная подсказка раз в HINT_COOLDOWN.
-const HINT_API = '';   // адрес Worker + '/hints'
+const HINT_API = 'https://alchemy-bot.alchemia-universum.workers.dev/hints';   // адрес Worker + '/hints'
 const HintServer = (() => {
   const wa = window.Telegram && window.Telegram.WebApp;
   let state = null, pending = null;   // pending — номер незавершённого списания: повтор не спишет вторую
