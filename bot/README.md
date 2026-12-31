@@ -3,7 +3,8 @@
 Приветствие на /start с кнопками. Бесплатного тарифа достаточно.
 
 1. Cloudflare → **Workers & Pages** → создать приложение → импорт репозитория GitHub → `alchemy-universe`.
-2. Имя `alchemy-bot`, ветка `main`, **Root directory** `bot`, **Deploy command** `npx wrangler deploy`, команда сборки пустая.
+2. **Project name** `alchemy-bot`, **Build command** пусто,
+   **Deploy command** `npx wrangler deploy --config bot/wrangler.toml`, остальное не менять.
 3. У созданного Worker: **Settings → Variables and Secrets → Add**, тип **Secret**, имя `BOT_TOKEN`,
    значение — токен из @BotFather. Затем **Deploy**.
 4. Открыть в браузере `https://<адрес Worker>/setup` — должно появиться «Готово!».
