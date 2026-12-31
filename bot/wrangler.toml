@@ -5,11 +5,20 @@ compatibility_date = "2026-01-01"
 workers_dev = true
 preview_urls = false
 
+# Счёт подсказок: отдельная запись на игрока, создаётся сама. Блок migrations не менять, только дополнять.
+[[durable_objects.bindings]]
+name = "PLAYERS"
+class_name = "Player"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Player"]
+
 [observability]
 enabled = true
 
 [vars]
 GAME_URL = "https://sveth364.github.io/alchemy-universe/"
-# Пустая ссылка — кнопки нет. Пример: "https://t.me/имя"
+# Пустая ссылка — кнопки нет. Без SUPPORT_URL не продаются подсказки. Пример: "https://t.me/имя"
 SUPPORT_URL = ""
 CHAT_URL = ""

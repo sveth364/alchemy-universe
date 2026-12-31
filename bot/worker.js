@@ -1,6 +1,14 @@
 // Бот @alchemia_universumbot на Cloudflare Workers.
 // Токен лежит только в секрете BOT_TOKEN в Cloudflare, в коде его нет и быть не должно.
-// Адреса:  /setup — подключить бота (открыть один раз в браузере), /webhook — сюда пишет Telegram.
+// Адреса:  /setup — подключить бота (открыть в браузере после первого запуска и смены токена/адреса),
+//          /webhook — сюда пишет Telegram, /hints — сюда обращается игра за подсказками.
+
+// ---------- Подсказки: условия и цены ----------
+const FREE_START = 5;                  // первые подсказки без ожидания
+const FREE_PAUSE = 6 * 60 * 1000;      // потом одна бесплатная раз в 6 минут (то же число — HINT_COOLDOWN в index.html)
+const PACKS = [{ n: 1, stars: 2 }, { n: 10, stars: 15 }, { n: 30, stars: 35 }];
+const INIT_DATA_TTL = 24 * 3600;       // сколько секунд верим подписи Telegram из игры
+const word = (n) => n % 10 === 1 && n % 100 !== 11 ? 'подсказка' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'подсказки' : 'подсказок';
 
 const WELCOME =
   '<b>Алхимия Вселенной</b>\n\n' +
@@ -15,10 +23,16 @@ const HELP =
   '• Застрял? Нажми «Подсказка».\n' +
   '• Кнопка «?» вверху расскажет об элементе.\n\n' +
   'Цель — создать «Вселенную».';
+const TERMS =
+  '<b>Условия покупки</b>\n\n' +
+  'За Telegram Stars продаются подсказки для игры «Алхимия Вселенной». Они начисляются сразу после оплаты, ' +
+  'привязаны к твоему аккаунту Telegram, не сгорают и действуют в обоих режимах.\n\n' +
+  'Покупать не обязательно: игру можно пройти целиком бесплатно.\n\n' +
+  'Если оплата прошла, а подсказки не появились, отправь /paysupport.';
 const UNKNOWN = 'Я отвечаю только на кнопки. Чтобы начать игру, нажми «Играть».';
 
 const api = async (env, method, body) => {
-  const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
+  const r = await fetch(`${env.TG_API || 'https://api.telegram.org'}/bot${env.BOT_TOKEN}/${method}`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}),
   });
   return r.json();
@@ -55,7 +69,114 @@ async function welcome(env, chat_id) {
   }
 }
 
+// ---------- Игрок: счёт подсказок ----------
+// Отдельный объект на каждого игрока; запросы к нему идут по очереди, поэтому списать дважды нельзя.
+export class Player {
+  constructor(ctx) { this.db = ctx.storage; }
+  async fetch(req) {
+    const q = await req.json(), now = Date.now();
+    const s = await this.db.get('s') || { free: FREE_START, next: 0, paid: 0, buys: [] };
+    let res = { ok: true };
+    if (q.do === 'use') {
+      if (q.rid && s.rid === q.rid) res = { ok: true };                       // повтор того же запроса: уже списано
+      else {
+        if (q.kind === 'paid' && s.paid > 0) s.paid--;
+        else if (q.kind === 'free' && s.free > 0) { if (!--s.free) s.next = now + FREE_PAUSE; }
+        else if (q.kind === 'free' && s.next <= now) s.next = now + FREE_PAUSE;
+        else res = { ok: false };
+        if (res.ok) { s.rid = q.rid; await this.db.put('s', s); }
+      }
+    } else if (q.do === 'credit') {                                           // оплата; повтор того же платежа не начисляем
+      if (s.buys.some(b => b.id === q.id)) res = { ok: true, repeat: true };
+      else { s.paid += q.n; s.buys.push({ id: q.id, n: q.n, stars: q.stars, t: now }); await this.db.put('s', s); }
+    } else if (q.do === 'refund') {
+      const b = s.buys.find(b => b.id === q.id);
+      if (!b) res = { ok: false };
+      else if (!b.back) { b.back = true; s.paid = Math.max(0, s.paid - b.n); await this.db.put('s', s); }
+    }
+    return Response.json({ ...res, free: s.free, wait: s.free ? 0 : Math.max(0, s.next - now), paid: s.paid, buys: q.do === 'buys' ? s.buys : undefined });
+  }
+}
+async function player(env, id, q) {
+  const r = await env.PLAYERS.get(env.PLAYERS.idFromName(String(id))).fetch('https://player/', { method: 'POST', body: JSON.stringify(q) });
+  if (!r.ok) throw new Error('player ' + r.status);
+  return r.json();
+}
+
+// Подпись Telegram: доказывает, что запрос из игры прислал именно этот игрок
+const hmac = async (key, msg) => {
+  const enc = new TextEncoder(), raw = typeof key === 'string' ? enc.encode(key) : key;
+  const k = await crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', k, enc.encode(msg)));
+};
+async function userFrom(env, initData) {
+  const p = new URLSearchParams(String(initData || '')), hash = p.get('hash');
+  if (!hash) return null;
+  p.delete('hash');
+  const check = [...p].map(([k, v]) => `${k}=${v}`).sort().join('\n');
+  const sign = await hmac(await hmac('WebAppData', env.BOT_TOKEN), check);
+  if ([...sign].map(b => b.toString(16).padStart(2, '0')).join('') !== hash) return null;
+  if (Date.now() / 1000 - Number(p.get('auth_date')) > INIT_DATA_TTL) return null;
+  try { return JSON.parse(p.get('user')).id || null; } catch (e) { return null; }
+}
+
+// Продажи включаются, только когда есть куда обратиться за помощью
+const packs = (env) => env.SUPPORT_URL ? PACKS : [];
+async function hints(env, req) {
+  let q; try { q = await req.json(); } catch (e) { return [{ error: 'bad' }, 400]; }
+  const id = q && await userFrom(env, q.initData);
+  if (!id) return [{ error: 'auth' }, 401];
+  if (q.do === 'buy') {
+    const p = packs(env).find(p => p.n === q.n);
+    if (!p) return [{ error: 'pack' }, 400];
+    const r = await api(env, 'createInvoiceLink', {
+      title: `${p.n} ${word(p.n)}`, description: 'Подсказки для «Алхимии Вселенной». Не сгорают, действуют в обоих режимах.',
+      payload: `h:${p.n}:${p.stars}:${id}`, currency: 'XTR', prices: [{ label: `${p.n} ${word(p.n)}`, amount: p.stars }],
+    });
+    if (!r.ok) { console.error('createInvoiceLink:', r.description); return [{ error: 'invoice' }, 502]; }
+    return [{ link: r.result }, 200];
+  }
+  const r = await player(env, id, q.do === 'use' ? { do: 'use', kind: q.kind, rid: String(q.rid || '').slice(0, 40) } : { do: 'get' });
+  return [{ ...r, packs: packs(env) }, 200];
+}
+
+// ---------- Оплата ----------
+const parsePayload = (s) => { const m = /^h:(\d+):(\d+):(\d+)$/.exec(s || ''); return m && { n: +m[1], stars: +m[2], user: +m[3] }; };
+async function preCheckout(env, q) {
+  const p = parsePayload(q.invoice_payload);
+  const ok = !!p && q.currency === 'XTR' && q.total_amount === p.stars && q.from.id === p.user && PACKS.some(x => x.n === p.n && x.stars === p.stars);
+  const r = await api(env, 'answerPreCheckoutQuery', { pre_checkout_query_id: q.id, ok, ...(ok ? {} : { error_message: 'Этот счёт устарел или выписан другому игроку. Открой магазин в игре ещё раз.' }) });
+  if (!r.ok) console.error('answerPreCheckoutQuery:', r.description);
+}
+async function paid(env, m) {
+  const pay = m.successful_payment, p = parsePayload(pay.invoice_payload);
+  if (!p) { console.error('оплата с неизвестным payload'); return; }
+  const r = await player(env, p.user, { do: 'credit', id: pay.telegram_payment_charge_id, n: p.n, stars: pay.total_amount });
+  if (r.repeat) return;
+  await sendText(env, m.chat.id, `Спасибо! Начислено: ${p.n} ${word(p.n)}. Всего купленных: ${r.paid}.`, false).catch(() => {});
+}
+async function paySupport(env, m) {
+  const { buys } = await player(env, m.from.id, { do: 'buys' });
+  const list = buys.slice(-5).reverse().map(b => `• ${b.n} ${word(b.n)}, ${b.stars}⭐${b.back ? ' (возвращено)' : ''}\n<code>${b.id}</code>`);
+  return sendText(env, m.chat.id, '<b>Помощь с оплатой</b>\n\n' +
+    (env.SUPPORT_URL ? 'Нажми «Поддержка», опиши, что случилось, и пришли эти данные.' : 'Покупки пока не включены.') +
+    `\n\nТвой номер: <code>${m.from.id}</code>\n` + (list.length ? 'Последние покупки:\n' + list.join('\n') : 'Покупок пока нет.'), false);
+}
+// Возврат, только для владельца: /refund <номер игрока> <код платежа>
+async function refund(env, m) {
+  const [, user, id] = m.text.trim().split(/\s+/);
+  const say = (t) => api(env, 'sendMessage', { chat_id: m.chat.id, text: t });
+  if (!/^\d+$/.test(user || '') || !id) return say('Формат: /refund номер_игрока код_платежа');
+  const { buys } = await player(env, user, { do: 'buys' });
+  if (!buys.some(b => b.id === id)) return say('У этого игрока нет такого платежа.');
+  const r = await api(env, 'refundStarPayment', { user_id: +user, telegram_payment_charge_id: id });
+  if (!r.ok) return say('Telegram не вернул звёзды: ' + r.description);
+  await player(env, user, { do: 'refund', id });
+  return say('Звёзды возвращены, подсказки списаны.');
+}
+
 async function handle(env, u) {
+  if (u.pre_checkout_query) return preCheckout(env, u.pre_checkout_query);
   if (u.callback_query) {
     const q = u.callback_query;
     await api(env, 'answerCallbackQuery', { callback_query_id: q.id });   // убирает «часики» на кнопке
@@ -63,10 +184,18 @@ async function handle(env, u) {
     return;
   }
   const m = u.message;
+  if (m && m.refunded_payment) {
+    const p = parsePayload(m.refunded_payment.invoice_payload);
+    if (p) await player(env, p.user, { do: 'refund', id: m.refunded_payment.telegram_payment_charge_id });
+    return;
+  }
   if (!m || !m.chat || m.chat.type !== 'private') return;   // в группах молчим
   const cmd = (m.text || '').split(/[\s@]/)[0];
   if (cmd === '/start') return welcome(env, m.chat.id);
   if (cmd === '/help') return sendText(env, m.chat.id, HELP, false);
+  if (cmd === '/terms') return sendText(env, m.chat.id, TERMS, false);
+  if (cmd === '/paysupport') return paySupport(env, m);
+  if (cmd === '/refund' && env.ADMIN_ID && String(m.from.id) === env.ADMIN_ID.trim()) return refund(env, m);
   if (m.text) return sendText(env, m.chat.id, UNKNOWN, true);
 }
 
@@ -75,10 +204,11 @@ async function setup(env, origin) {
   if (!me.ok) return ['Telegram не принял токен. Проверь секрет BOT_TOKEN: без пробелов и целиком.', 500];
   const steps = [
     ['вебхук', await api(env, 'setWebhook', {
-      url: origin + '/webhook', secret_token: await webhookSecret(env), allowed_updates: ['message', 'callback_query'],
+      url: origin + '/webhook', secret_token: await webhookSecret(env), allowed_updates: ['message', 'callback_query', 'pre_checkout_query'],
     })],
     ['команды', await api(env, 'setMyCommands', {
-      commands: [{ command: 'start', description: 'Начать' }, { command: 'help', description: 'Как играть' }],
+      commands: [{ command: 'start', description: 'Начать' }, { command: 'help', description: 'Как играть' },
+        { command: 'paysupport', description: 'Помощь с оплатой' }, { command: 'terms', description: 'Условия покупки' }],
     })],
   ];
   const bad = steps.filter(([, r]) => !r.ok);
@@ -99,9 +229,20 @@ export default {
     if (url.pathname === '/webhook' && req.method === 'POST') {
       if (req.headers.get('x-telegram-bot-api-secret-token') !== await webhookSecret(env)) return text('Нет доступа', 403);
       let u; try { u = await req.json(); } catch (e) { return text('Плохой запрос', 400); }
+      if (u.message && u.message.successful_payment) {   // не записали оплату — пусть Telegram пришлёт её ещё раз
+        try { await paid(env, u.message); return text('ok'); }
+        catch (e) { console.error('paid:', e.message); return text('Ошибка', 500); }
+      }
       // отвечаем сразу, иначе Telegram будет присылать то же сообщение повторно
       ctx.waitUntil(handle(env, u).catch(e => console.error('handle:', e.name)));
       return text('ok');
+    }
+    if (url.pathname === '/hints') {
+      const cors = { 'access-control-allow-origin': new URL(env.GAME_URL).origin, 'access-control-allow-headers': 'content-type', 'cache-control': 'no-store' };
+      if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+      if (req.method !== 'POST') return text('Только POST', 405);
+      let r; try { r = await hints(env, req); } catch (e) { console.error('hints:', e.message); r = [{ error: 'server' }, 500]; }
+      return Response.json(r[0], { status: r[1], headers: cors });
     }
     return text('Бот «Алхимия Вселенной» работает.');
   },

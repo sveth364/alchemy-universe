@@ -14,11 +14,12 @@
 - `modes.js` — режимы: `classic` (огонь/вода/земля/воздух) и `cosmos` (энергия/пространство/время/кварк).
   У режима есть `extra` (свои рецепты, перекрывают общие) и `exclude`. `buildMode(id)` собирает набор.
 - `save.js` — сжатие прогресса для облака Telegram, `SaveCodec`.
+- `hints.js` — связь с сервером подсказок (`HINT_API`; пусто — только местный таймер на 6 минут).
 - `info.js` — тексты справки: `INFO` (все элементы) и `INFO_CLASSIC` (отличия для «Классики»).
 - `icons.js` + `icons-<эпоха>.js` — SVG-иконки элементов; `icons-ui.js` — иконки интерфейса,
   `ERA_ICON`, иконка эпохи «Человек» (`era_human`). `icons.html` — витрина всех иконок.
 - `sound.js` — звуки, синтез через Web Audio (без файлов), объект `Sound`.
-- `bot/` — бот-сервер на Cloudflare Workers (`worker.js`, `wrangler.toml`, инструкция в `README.md`);
+- `bot/` — бот-сервер на Cloudflare Workers: приветствие, счёт подсказок, оплата Stars (`worker.js`, `wrangler.toml`, инструкция в `README.md`);
   после правок запускай `node bot/test.mjs`. Токен — только в секрете `BOT_TOKEN` в Cloudflare.
 - `validate.js` — проверка данных: `node validate.js` (должно закончиться `OK`).
 

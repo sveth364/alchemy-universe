@@ -270,6 +270,10 @@
   .rec { padding: 7px 10px; background: var(--tile); border-radius: 10px; margin-bottom: 6px; font-size: 13.5px; color: var(--text); }
   .rec i { color: var(--muted); font-style: normal; margin: 0 4px; }
   .q { color: var(--muted); letter-spacing: 1px; }
+  .packs { display: grid; gap: 8px; margin-top: 14px; }
+  .pack { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-radius: 14px;
+    border: 1px solid var(--accent); background: rgba(139,123,255,.12); color: var(--text); font: inherit; font-size: 15px; }
+  .pack em { font-style: normal; color: var(--gold); font-weight: 600; }
   .modal .row { display: flex; gap: 10px; }
   .modal .row button {
     flex: 1; border: 1px solid var(--tile-border); background: var(--tile); color: var(--text);
@@ -389,26 +393,27 @@
   </div>
 </div>
 
-<script src="elements.js?v=46"></script>
-<script src="icons.js?v=46"></script>
-<script src="icons-micro.js?v=46"></script>
-<script src="icons-stars.js?v=46"></script>
-<script src="icons-planet.js?v=46"></script>
-<script src="icons-weather.js?v=46"></script>
-<script src="icons-life.js?v=46"></script>
-<script src="icons-animals.js?v=46"></script>
-<script src="icons-human.js?v=46"></script>
-<script src="icons-civ.js?v=46"></script>
-<script src="icons-tech.js?v=46"></script>
-<script src="icons-cosmos.js?v=46"></script>
-<script src="icons-ui.js?v=46"></script>
-<script src="info.js?v=46"></script>
-<script src="modes.js?v=46"></script>
-<script src="save.js?v=46"></script>
-<script src="sound.js?v=46"></script>
+<script src="elements.js?v=47"></script>
+<script src="icons.js?v=47"></script>
+<script src="icons-micro.js?v=47"></script>
+<script src="icons-stars.js?v=47"></script>
+<script src="icons-planet.js?v=47"></script>
+<script src="icons-weather.js?v=47"></script>
+<script src="icons-life.js?v=47"></script>
+<script src="icons-animals.js?v=47"></script>
+<script src="icons-human.js?v=47"></script>
+<script src="icons-civ.js?v=47"></script>
+<script src="icons-tech.js?v=47"></script>
+<script src="icons-cosmos.js?v=47"></script>
+<script src="icons-ui.js?v=47"></script>
+<script src="info.js?v=47"></script>
+<script src="modes.js?v=47"></script>
+<script src="hints.js?v=47"></script>
+<script src="save.js?v=47"></script>
+<script src="sound.js?v=47"></script>
 <script>
 /* ============ ДАННЫЕ ============ */
-const HINT_COOLDOWN = 5 * 60 * 1000;   // подсказка раз в 5 минут
+const HINT_COOLDOWN = 6 * 60 * 1000;   // бесплатная подсказка раз в 6 минут (на сервере — FREE_PAUSE в bot/worker.js)
 
 const byId = {};
 const key = pairKey;
@@ -919,10 +924,14 @@ document.getElementById('btnReset').onclick = () => modal({
 /* ============ ПОДСКАЗКИ ============ */
 const hintBtn = document.getElementById('btnHint');
 const hintLabel = document.getElementById('hintLabel');
-const hintLeft = () => Math.max(0, lastHint + HINT_COOLDOWN - Date.now());
+const hintLeft = () => {
+  const s = HintServer.state;
+  if (!s) return Math.max(0, lastHint + HINT_COOLDOWN - Date.now());
+  return s.free ? 0 : Math.max(0, s.next - Date.now());
+};
 const fmt = (ms) => { const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 function updateHintBtn() {
-  const left = hintLeft();
+  const left = HintServer.state && HintServer.state.paid ? 0 : hintLeft();   // есть купленные — ждать не надо
   hintLabel.textContent = left ? fmt(left) : 'Подсказка';
   hintBtn.classList.toggle('ready', !left);
   hintBtn.classList.toggle('wait', !!left);
@@ -938,21 +947,78 @@ function hintCandidates() {
   }
   return out;
 }
+const HINT_MIN = HINT_COOLDOWN / 60000;
+const hintIcon = () => iconHtml('ui_hint', '💡', 'modal-ico');
+function noHints() {
+  modal({ icon: iconHtml('ui_trophy', '🏆', 'modal-ico'), title: 'Подсказок нет', text: 'Ты открыл всё, что можно собрать!', buttons: [{ text: 'Ок', primary: true }] });
+}
+let hintBusy = false;
 hintBtn.onclick = () => {
-  const left = hintLeft();
-  if (left) { toast(`Следующая подсказка через <b>${fmt(left)}</b>`); return; }
-  modal({
-    icon: iconHtml('ui_hint', '💡', 'modal-ico'), title: 'Получить подсказку?',
-    text: 'Подскажу один ингредиент для нового элемента.<br>Следующая подсказка будет доступна через 5 минут.',
-    buttons: [{ text: 'Не сейчас' }, { text: 'Получить', primary: true, onClick: giveHint }],
+  if (hintBusy) return;
+  if (!hintCandidates().length) return noHints();
+  const s = HintServer.state, left = hintLeft();
+  if (!left) return modal({
+    icon: hintIcon(), title: 'Получить подсказку?',
+    text: 'Подскажу один ингредиент для нового элемента.<br>' + (s && s.free > 1 ? `Подсказок без ожидания: <b>${s.free}</b>.` : `Следующая бесплатная будет через ${HINT_MIN} минут.`),
+    buttons: [{ text: 'Не сейчас' }, { text: 'Получить', primary: true, onClick: () => takeHint('free') }],
   });
+  if (s && s.paid) return modal({
+    icon: hintIcon(), title: 'Потратить подсказку?',
+    text: `Купленных подсказок: <b>${s.paid}</b>.<br>Бесплатная будет через <b>${fmt(left)}</b>.`,
+    buttons: [{ text: 'Подожду' }, { text: 'Потратить 1', primary: true, onClick: () => takeHint('paid') }],
+  });
+  if (s && s.packs.length && tg.openInvoice) return hintShop();
+  toast(`Следующая подсказка через <b>${fmt(left)}</b>`);
 };
+async function takeHint(kind) {
+  if (HintServer.state) {
+    hintBusy = true;
+    const ok = await HintServer.use(kind);
+    hintBusy = false; updateHintBtn();
+    if (ok === false) { toast('Подсказка сейчас недоступна, попробуй ещё раз'); return; }
+    // сервер молчит: купленную не трогаем, а бесплатную даём по местному таймеру
+    if (ok === null && (kind === 'paid' || lastHint + HINT_COOLDOWN > Date.now())) { toast('Нет связи, попробуй ещё раз'); return; }
+  }
+  giveHint();
+}
+const hintWord = (n) => n % 10 === 1 && n % 100 !== 11 ? 'подсказка' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'подсказки' : 'подсказок';
+function hintShop() {
+  const s = HintServer.state;
+  modal({
+    icon: hintIcon(), title: 'Подсказки без ожидания',
+    text: `Бесплатная будет через <b>${fmt(hintLeft())}</b>.<br>Купленные не сгорают и работают в обоих режимах.<span class="packs">` +
+      s.packs.map(p => `<button class="pack" data-n="${p.n}"><b>${p.n} ${hintWord(p.n)}</b><em>${p.stars} ⭐</em></button>`).join('') + '</span>',
+    buttons: [{ text: 'Подожду' }],
+  });
+  document.querySelectorAll('.pack').forEach(b => b.onclick = () => { modalEl.classList.remove('open'); buyHints(+b.dataset.n); });
+}
+async function buyHints(n) {
+  if (hintBusy) return;
+  hintBusy = true;
+  const link = await HintServer.invoice(n);
+  hintBusy = false;
+  if (!link) { toast('Не удалось открыть оплату, попробуй позже'); return; }
+  const before = HintServer.state ? HintServer.state.paid : 0;
+  tg.openInvoice(link, async (status) => {
+    if (status === 'failed') { toast('Оплата не прошла'); return; }
+    if (status !== 'paid' && status !== 'pending') return;
+    // звёзды списаны; уведомление о платеже доходит до сервера через секунду-другую
+    for (let i = 0; i < 8; i++) {
+      if (await HintServer.refresh() && HintServer.state.paid > before) {
+        updateHintBtn(); haptic('success'); toast(`Готово! Купленных подсказок: <b>${HintServer.state.paid}</b>`); return;
+      }
+      await new Promise(r => setTimeout(r, 1500));
+    }
+    updateHintBtn(); toast('Оплата обрабатывается. Если подсказки не появятся, отправь боту /paysupport');
+  });
+}
+if (HintServer.enabled) {
+  HintServer.refresh().then(updateHintBtn);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !hintBusy) HintServer.refresh().then(updateHintBtn); });
+}
 function giveHint() {
   const list = hintCandidates();
-  if (!list.length) {
-    modal({ icon: iconHtml('ui_trophy', '🏆', 'modal-ico'), title: 'Подсказок нет', text: 'Ты открыл всё, что можно собрать!', buttons: [{ text: 'Ок', primary: true }] });
-    return;
-  }
+  if (!list.length) return noHints();
   const h = list[Math.floor(Math.random() * list.length)];
   const [x] = Math.random() < .5 ? [h.a, h.b] : [h.b, h.a];
   lastHint = Date.now(); stats[MODE].h++; save(); updateHintBtn(); Sound.play('hint');
@@ -1050,7 +1116,7 @@ function tutorial(step) {
     { icon: iconHtml('ui_list', '', 'modal-ico'), title: 'Полезные жесты',
       text: '<b>Двойной тап</b> по элементу — его копия.<br><b>Двойной тап по пустому месту</b> — снова стартовые элементы.<br>Перетащи элемент на <b>Корзину</b>, чтобы убрать его.<br><b>Плитки</b> вверху — разложить поле по порядку.' },
     { icon: iconHtml('ui_hint', '', 'modal-ico'), title: 'Если застрял',
-      text: '<b>Список</b> — все элементы по эпохам.<br><b>Подсказка</b> — раз в 5 минут.<br><b>?</b> вверху — справка об элементе.<br>Потускневший элемент уже отдал все свои рецепты.' },
+      text: '<b>Список</b> — все элементы по эпохам.<br><b>Подсказка</b> — бесплатно раз в 6 минут.<br><b>?</b> вверху — справка об элементе.<br>Потускневший элемент уже отдал все свои рецепты.' },
   ];
   const st = steps[step];
   modal({ ...st, dismiss: false, text: `${st.text}<br><br><span style="opacity:.6">${step + 1} / ${steps.length}</span>`,
